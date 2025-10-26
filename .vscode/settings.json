@@ -1,0 +1,15 @@
+{
+  "python.analysis.extraPaths": [
+    "./apps",
+    "./audio_capture"
+  ],
+  "python.defaultInterpreterPath": "${workspaceFolder}/env/Scripts/python.exe",
+  "python.terminal.activateEnvironment": true,
+  "python.analysis.typeCheckingMode": "off",
+  "python.analysis.diagnosticSeverityOverrides": {
+    "reportAttributeAccessIssue": "none",
+    "reportOptionalMemberAccess": "none",
+    "reportMissingTypeStubs": "none",
+    "reportUnusedCoroutine": "none"
+  }
+}

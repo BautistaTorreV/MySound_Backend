@@ -1,0 +1,34 @@
+FROM python:alpine
+
+# Establecer variables de entorno
+ENV PYTHONDONTWRITEBYTECODE 1
+ENV PYTHONUNBUFFERED 1
+
+# Instalar dependencias del sistema
+RUN apk add --no-cache \
+    postgresql-client \
+    gettext
+
+# Crear directorio de la aplicación
+WORKDIR /app
+
+# Instalar dependencias de Python
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copiar el código de la aplicación
+COPY . .
+
+# Crear usuario no root
+RUN useradd -m myuser && chown -R myuser:myuser /app
+USER myuser
+
+# Configurar variables de entorno de producción
+ENV DJANGO_SETTINGS_MODULE=config.settings.production
+ENV PYTHONPATH=/app
+
+# Exponer puerto
+EXPOSE 8000
+
+# Comando por defecto
+CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000"]

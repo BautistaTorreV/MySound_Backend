@@ -1,0 +1,14 @@
+# Usuario predeterminado
+user default off
+
+# Usuario para la aplicación Django
+user django +@all ~* >${REDIS_PASSWORD}
+
+# Usuario para Celery
+user celery +@all ~* >${REDIS_PASSWORD}
+
+# Usuario para métricas de Prometheus (solo lectura)
+user prometheus +@read +@ping ~* >${PROMETHEUS_REDIS_PASSWORD}
+
+# Usuario de replicación
+user replica +@all ~* >${REDIS_PASSWORD}

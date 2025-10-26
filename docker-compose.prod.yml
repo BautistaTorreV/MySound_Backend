@@ -1,0 +1,287 @@
+version: '3.8'
+
+secrets:
+  django_secret:
+    file: ./secrets/django_secret.txt
+  db_password:
+    file: ./secrets/db_password.txt
+  db_replica_password:
+    file: ./secrets/db_replica_password.txt
+  redis_password:
+    file: ./secrets/redis_password.txt
+  elastic_password:
+    file: ./secrets/elastic_password.txt
+  grafana_password:
+    file: ./secrets/grafana_password.txt
+
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.prod
+    command: gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 8 --threads 2
+    environment:
+      - DJANGO_SETTINGS_MODULE=config.settings.production
+      - DEBUG=0
+      - ALLOWED_HOSTS=mysound.com,www.mysound.com,api.mysound.com
+    secrets:
+      - django_secret
+    deploy:
+      replicas: 4
+      update_config:
+        parallelism: 2
+        delay: 10s
+      resources:
+        limits:
+          cpus: '2'
+          memory: 4G
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 3
+        window: 120s
+      placement:
+        constraints:
+          - node.role == worker
+
+  db:
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_DB=${PROD_DB_NAME}
+      - POSTGRES_USER=${PROD_DB_USER}
+    secrets:
+      - source: db_password
+        target: POSTGRES_PASSWORD
+    deploy:
+      resources:
+        limits:
+          cpus: '4'
+          memory: 8G
+      placement:
+        constraints:
+          - node.labels.db == primary
+
+  db_replica:
+    image: postgres:14-alpine
+    volumes:
+      - postgres_replica_data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_DB=${PROD_DB_REPLICA_NAME}
+      - POSTGRES_USER=${PROD_DB_REPLICA_USER}
+    secrets:
+      - source: db_replica_password
+        target: POSTGRES_PASSWORD
+    command: postgres -c hot_standby=on
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: '4'
+          memory: 8G
+      placement:
+        constraints:
+          - node.labels.db == replica
+
+  redis_master:
+    image: redis:7-alpine
+    volumes:
+      - ./config/redis/master.conf:/usr/local/etc/redis/redis.conf:ro
+      - redis_master_data:/data
+    command: redis-server /usr/local/etc/redis/redis.conf
+    secrets:
+      - redis_password
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 4G
+      placement:
+        constraints:
+          - node.labels.redis == primary
+
+  redis_replica:
+    image: redis:7-alpine
+    volumes:
+      - ./config/redis/replica.conf:/usr/local/etc/redis/redis.conf:ro
+      - redis_replica_data:/data
+    command: redis-server /usr/local/etc/redis/redis.conf
+    secrets:
+      - redis_password
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: '2'
+          memory: 4G
+      placement:
+        constraints:
+          - node.labels.redis == replica
+
+  celery:
+    environment:
+      - DJANGO_SETTINGS_MODULE=config.settings.production
+    secrets:
+      - django_secret
+      - redis_password
+    deploy:
+      replicas: 4
+      resources:
+        limits:
+          cpus: '2'
+          memory: 4G
+
+  celery_beat:
+    environment:
+      - DJANGO_SETTINGS_MODULE=config.settings.production
+    secrets:
+      - django_secret
+      - redis_password
+    deploy:
+      replicas: 1  # Solo una réplica para evitar tareas duplicadas
+      resources:
+        limits:
+          cpus: '1'
+          memory: 2G
+      placement:
+        constraints:
+          - node.role == worker
+
+  nginx:
+    image: nginx:alpine
+    volumes:
+      - ./config/nginx/production:/etc/nginx/conf.d
+      - static_volume:/var/www/static
+      - media_volume:/var/www/media
+      - ./config/nginx/ssl:/etc/nginx/ssl
+      - ./config/nginx/letsencrypt:/etc/letsencrypt
+      - certbot_www:/var/www/certbot
+    ports:
+      - "80:80"
+      - "443:443"
+    depends_on:
+      - web
+    deploy:
+      replicas: 2
+      update_config:
+        parallelism: 1
+        delay: 10s
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+
+  certbot:
+    image: certbot/certbot
+    volumes:
+      - ./config/nginx/ssl:/etc/nginx/ssl
+      - ./config/nginx/letsencrypt:/etc/letsencrypt
+      - certbot_www:/var/www/certbot
+    command: certonly --webroot -w /var/www/certbot --email admin@mysound.com -d mysound.com -d www.mysound.com --agree-tos --non-interactive
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.0.0
+    volumes:
+      - zookeeper_data:/var/lib/zookeeper/data
+      - zookeeper_log:/var/lib/zookeeper/log
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    deploy:
+      replicas: 3
+      resources:
+        limits:
+          cpus: '1'
+          memory: 2G
+      placement:
+        constraints:
+          - node.labels.zookeeper == true
+
+  kafka:
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    deploy:
+      replicas: 3
+      resources:
+        limits:
+          cpus: '2'
+          memory: 4G
+      placement:
+        constraints:
+          - node.labels.kafka == true
+
+  elasticsearch:
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=true
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    secrets:
+      - source: elastic_password
+        target: ELASTIC_PASSWORD
+    deploy:
+      replicas: 3
+      resources:
+        limits:
+          cpus: '2'
+          memory: 4G
+
+  prometheus:
+    volumes:
+      - ./config/prometheus/prod:/etc/prometheus
+      - prometheus_data:/prometheus
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 2G
+
+  grafana:
+    volumes:
+      - grafana_data:/var/lib/grafana
+    secrets:
+      - source: grafana_password
+        target: GF_SECURITY_ADMIN_PASSWORD
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 2G
+
+volumes:
+  postgres_data:
+    name: mysound_prod_postgres_data
+  postgres_replica_data:
+    name: mysound_prod_postgres_replica_data
+  redis_master_data:
+    name: mysound_prod_redis_master_data
+  redis_replica_data:
+    name: mysound_prod_redis_replica_data
+  elasticsearch_data:
+    name: mysound_prod_elasticsearch_data
+  prometheus_data:
+    name: mysound_prod_prometheus_data
+  grafana_data:
+    name: mysound_prod_grafana_data
+  zookeeper_data:
+    name: mysound_prod_zookeeper_data
+  zookeeper_log:
+    name: mysound_prod_zookeeper_log
+  kafka_data:
+    name: mysound_prod_kafka_data
+  certbot_www:
+    name: mysound_prod_certbot_www
+  static_volume:
+    name: mysound_prod_static
+  media_volume:
+    name: mysound_prod_media
+
+networks:
+  default:
+    name: mysound_production_network
+    driver: overlay

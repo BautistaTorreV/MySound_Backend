@@ -1,0 +1,129 @@
+version: '3.8'
+
+secrets:
+  db_password:
+    file: ./secrets/db_password.txt
+  aws_access_key:
+    file: ./secrets/aws_access_key.txt
+  aws_secret_key:
+    file: ./secrets/aws_secret_key.txt
+  redis_password:
+    file: ./secrets/redis_password.txt
+
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.prod
+    command: gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 4
+    environment:
+      - DJANGO_SETTINGS_MODULE=config.settings.staging
+      - DEBUG=0
+    expose:
+      - "8000"
+    deploy:
+      replicas: 2
+      update_config:
+        parallelism: 1
+        delay: 10s
+    secrets:
+      - aws_access_key
+      - aws_secret_key
+
+  db:
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_DB=${STAGING_DB_NAME}
+      - POSTGRES_USER=${STAGING_DB_USER}
+    secrets:
+      - source: db_password
+        target: POSTGRES_PASSWORD
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 4G
+
+  redis:
+    command: redis-server --appendonly yes
+    secrets:
+      - source: redis_password
+        target: REDIS_PASSWORD
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 2G
+
+  celery:
+    environment:
+      - DJANGO_SETTINGS_MODULE=config.settings.staging
+    secrets:
+      - aws_access_key
+      - aws_secret_key
+      - redis_password
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: '1'
+          memory: 2G
+
+  # Nginx para servir archivos estáticos y balanceo con HTTPS
+  nginx:
+    image: nginx:alpine
+    volumes:
+      - ./config/nginx/staging:/etc/nginx/conf.d
+      - ./config/nginx/ssl:/etc/nginx/ssl
+      - static_volume:/var/www/static
+      - media_volume:/var/www/media
+    ports:
+      - "443:443"  # Solo exponemos HTTPS
+    depends_on:
+      - web
+    deploy:
+      replicas: 2
+    environment:
+      - CERTBOT_EMAIL=admin@mysound.com
+      - DOMAIN=staging.mysound.com
+    command: >
+      /bin/sh -c "
+      certbot certonly --standalone 
+      -d staging.mysound.com 
+      --email admin@mysound.com 
+      --agree-tos 
+      --no-eff-email 
+      --staging &&
+      nginx -g 'daemon off;'"
+
+  # AWS S3 Sync para archivos estáticos y media
+  s3sync:
+    image: amazon/aws-cli
+    command: s3 sync /var/www/media s3://${STAGING_AWS_STORAGE_BUCKET_NAME}/media
+    volumes:
+      - media_volume:/var/www/media
+    secrets:
+      - source: aws_access_key
+        target: AWS_ACCESS_KEY_ID
+      - source: aws_secret_key
+        target: AWS_SECRET_ACCESS_KEY
+    environment:
+      - AWS_DEFAULT_REGION=${STAGING_AWS_S3_REGION_NAME}
+    deploy:
+      restart_policy:
+        condition: on-failure
+
+volumes:
+  postgres_data:
+    name: mysound_staging_db_data
+  redis_data:
+    name: mysound_staging_redis_data
+  static_volume:
+    name: mysound_staging_static_data
+  media_volume:
+    name: mysound_staging_media_data
+
+networks:
+  default:
+    name: mysound_staging_network

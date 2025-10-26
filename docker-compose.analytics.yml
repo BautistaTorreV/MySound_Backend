@@ -1,0 +1,198 @@
+version: '3.8'
+
+secrets:
+  analytics_db_password:
+    file: ./secrets/analytics_db_password.txt
+  spark_password:
+    file: ./secrets/spark_password.txt
+  airflow_password:
+    file: ./secrets/airflow_password.txt
+  redis_password:
+    file: ./secrets/redis_password.txt
+
+services:
+  analytics_db:
+    image: postgres:14-alpine
+    volumes:
+      - analytics_db_data:/var/lib/postgresql/data
+      - ./config/postgres/analytics.conf:/etc/postgresql/postgresql.conf
+    command: postgres -c config_file=/etc/postgresql/postgresql.conf
+    environment:
+      - POSTGRES_DB=${ANALYTICS_DB_NAME}
+      - POSTGRES_USER=${ANALYTICS_DB_USER}
+    secrets:
+      - source: analytics_db_password
+        target: POSTGRES_PASSWORD
+    deploy:
+      resources:
+        limits:
+          cpus: '4'
+          memory: 8G
+      placement:
+        constraints:
+          - node.labels.analytics == true
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server /usr/local/etc/redis/redis.conf
+    volumes:
+      - ./config/redis/master.conf:/usr/local/etc/redis/redis.conf
+      - redis_data:/data
+    secrets:
+      - source: redis_password
+        target: REDIS_PASSWORD
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 4G
+
+  spark_master:
+    image: bitnami/spark:latest
+    environment:
+      - SPARK_MODE=master
+      - SPARK_RPC_AUTHENTICATION_ENABLED=yes
+      - SPARK_RPC_ENCRYPTION_ENABLED=yes
+      - SPARK_LOCAL_STORAGE_ENCRYPTION_ENABLED=yes
+      - SPARK_SSL_ENABLED=yes
+      - SPARK_AUTH_SECRET_FILE=/run/secrets/spark_password
+    volumes:
+      - spark_master_data:/bitnami/spark
+      - ./config/spark/spark-defaults.conf:/opt/bitnami/spark/conf/spark-defaults.conf
+    ports:
+      - "8080:8080"
+      - "7077:7077"
+    secrets:
+      - spark_password
+    deploy:
+      placement:
+        constraints:
+          - node.labels.spark == master
+
+  spark_worker:
+    image: bitnami/spark:latest
+    environment:
+      - SPARK_MODE=worker
+      - SPARK_MASTER_URL=spark://spark_master:7077
+      - SPARK_WORKER_MEMORY=4G
+      - SPARK_WORKER_CORES=2
+      - SPARK_RPC_AUTHENTICATION_ENABLED=yes
+      - SPARK_RPC_ENCRYPTION_ENABLED=yes
+      - SPARK_LOCAL_STORAGE_ENCRYPTION_ENABLED=yes
+      - SPARK_SSL_ENABLED=yes
+      - SPARK_AUTH_SECRET_FILE=/run/secrets/spark_password
+    volumes:
+      - spark_worker_data:/bitnami/spark
+      - ./config/spark/spark-defaults.conf:/opt/bitnami/spark/conf/spark-defaults.conf
+    secrets:
+      - spark_password
+    deploy:
+      replicas: 3
+      placement:
+        constraints:
+          - node.labels.spark == worker
+
+  jupyter:
+    image: jupyter/pyspark-notebook
+    volumes:
+      - ./notebooks:/home/jovyan/work
+      - jupyter_data:/home/jovyan/data
+      - ./config/spark/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf
+    environment:
+      - JUPYTER_ENABLE_LAB=yes
+      - SPARK_MASTER=spark://spark_master:7077
+      - SPARK_DRIVER_MEMORY=2G
+    secrets:
+      - spark_password
+    ports:
+      - "8888:8888"
+    deploy:
+      placement:
+        constraints:
+          - node.labels.analytics == true
+
+  airflow_webserver:
+    image: apache/airflow:2.6.3
+    depends_on:
+      - analytics_db
+      - redis
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./logs:/opt/airflow/logs
+      - ./plugins:/opt/airflow/plugins
+    environment:
+      - AIRFLOW__CORE__EXECUTOR=CeleryExecutor
+      - AIRFLOW__CORE__SQL_ALCHEMY_CONN=postgresql+psycopg2://${ANALYTICS_DB_USER}@analytics_db/${ANALYTICS_DB_NAME}
+      - AIRFLOW__CELERY__RESULT_BACKEND=db+postgresql://${ANALYTICS_DB_USER}@analytics_db/${ANALYTICS_DB_NAME}
+      - AIRFLOW__CELERY__BROKER_URL=redis://redis:6379/1
+    secrets:
+      - source: airflow_password
+        target: AIRFLOW__WEBSERVER__SECRET_KEY
+      - source: analytics_db_password
+        target: AIRFLOW__DATABASE_PASSWORD
+      - source: redis_password
+        target: AIRFLOW__CELERY__BROKER_PASSWORD
+    deploy:
+      placement:
+        constraints:
+          - node.labels.airflow == true
+
+  airflow_scheduler:
+    image: apache/airflow:2.6.3
+    depends_on:
+      - airflow_webserver
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./logs:/opt/airflow/logs
+      - ./plugins:/opt/airflow/plugins
+    environment:
+      - AIRFLOW__CORE__EXECUTOR=CeleryExecutor
+      - AIRFLOW__CORE__SQL_ALCHEMY_CONN=postgresql+psycopg2://${ANALYTICS_DB_USER}@analytics_db/${ANALYTICS_DB_NAME}
+    secrets:
+      - source: analytics_db_password
+        target: AIRFLOW__DATABASE_PASSWORD
+      - source: redis_password
+        target: AIRFLOW__CELERY__BROKER_PASSWORD
+    deploy:
+      placement:
+        constraints:
+          - node.labels.airflow == true
+
+  airflow_worker:
+    image: apache/airflow:2.6.3
+    depends_on:
+      - airflow_scheduler
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./logs:/opt/airflow/logs
+      - ./plugins:/opt/airflow/plugins
+    environment:
+      - AIRFLOW__CORE__EXECUTOR=CeleryExecutor
+      - AIRFLOW__CORE__SQL_ALCHEMY_CONN=postgresql+psycopg2://${ANALYTICS_DB_USER}@analytics_db/${ANALYTICS_DB_NAME}
+    secrets:
+      - source: analytics_db_password
+        target: AIRFLOW__DATABASE_PASSWORD
+      - source: redis_password
+        target: AIRFLOW__CELERY__BROKER_PASSWORD
+    deploy:
+      replicas: 3
+      placement:
+        constraints:
+          - node.labels.airflow == worker
+
+volumes:
+  analytics_db_data:
+    name: mysound_analytics_db_data
+  spark_master_data:
+    name: mysound_spark_master_data
+  spark_worker_data:
+    name: mysound_spark_worker_data
+  jupyter_data:
+    name: mysound_jupyter_data
+  redis_data:
+    name: mysound_analytics_redis_data
+
+networks:
+  default:
+    name: mysound_analytics_network
+    driver: overlay

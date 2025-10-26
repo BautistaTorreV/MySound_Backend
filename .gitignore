@@ -1,0 +1,48 @@
+node_modules/
+dist/
+.vite/
+.cache/
+.next/
+.turbo/
+*.logsecrets/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.coverage
+
+# Django static/media
+staticfiles/
+media/
+logs/
+*.log
+
+# egg-info
+mysound.egg-info/
+
+# Airflow
+airflow_env/
+dags/
+
+# Frontend
+Frontend/
+package.json
+postcss.config.js
+tailwind.config.js
+vite.config.js
+src/
+ui design/
+
+# Secrets
+secrets/
+*.txt
+.env
+.env.*
+token.txt
+
+# Excepciones: audio_capture SI se sube
+!audio_capture/
+!tests/audio_capture/
